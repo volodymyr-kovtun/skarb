@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { formatDistanceToNow, parseISO } from 'date-fns'
-import { Landmark, Plug, Upload, Trash2, RefreshCw, Webhook, CheckCircle2, AlertCircle, History, Pencil } from 'lucide-react'
+import { Landmark, Plug, Upload, Trash2, RefreshCw, Webhook, CheckCircle2, AlertCircle, History, Pencil, KeyRound } from 'lucide-react'
 import { accountLabel, api, refreshAll, type Connection, type Meta } from '../../shared/api'
 import { Card, CardHeader, Modal, btnGhost, btnPrimary, cardPadX, errMsg, fieldLabelCls, inputCls, pageTitleCls } from '../../shared/ui'
 import { SecuritySettings } from '../auth/SecuritySettings'
@@ -193,6 +193,26 @@ function NotificationsCard() {
 function ConnectionRow({ c, onChanged }: { c: Connection; onChanged: () => void }) {
   const [webhookOpen, setWebhookOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
+  const [renewing, setRenewing] = useState(false)
+  const [renewError, setRenewError] = useState('')
+  // Enable Banking access is PSD2 consent with a hard end date; past it every sync fails with
+  // CLOSED_SESSION and the bank simply goes quiet. Say so plainly, a week ahead, with the way out.
+  const consentEnds = c.consentValidUntil ? parseISO(c.consentValidUntil) : null
+  const consentLapsed = consentEnds !== null && consentEnds.getTime() <= Date.now()
+  const consentEndingSoon = consentEnds !== null && !consentLapsed && consentEnds.getTime() - Date.now() < 7 * 86_400_000
+
+  const renew = async () => {
+    setRenewing(true)
+    setRenewError('')
+    try {
+      const { url } = await api.ebReauthorize(c.id, window.location.origin + '/settings')
+      window.location.href = url // the bank sends the owner back to /settings?code=…&state=<id>
+    } catch (e) {
+      setRenewError(errMsg(e, 'Could not start re-authorization'))
+      setRenewing(false)
+    }
+  }
+
   const statusChip =
     c.status === 'linked' ? 'bg-income/15 text-income' :
     c.status === 'error' ? 'bg-danger/15 text-danger' : 'bg-surface text-muted'
@@ -211,7 +231,7 @@ function ConnectionRow({ c, onChanged }: { c: Connection; onChanged: () => void 
           <p className="mt-0.5 text-[12.5px] text-faint">
             {c.accountCount} account{c.accountCount === 1 ? '' : 's'}
             {c.lastSyncedAt && ` · synced ${formatDistanceToNow(parseISO(c.lastSyncedAt), { addSuffix: true })}`}
-            {c.consentValidUntil && ` · consent until ${parseISO(c.consentValidUntil).toLocaleDateString()}`}
+            {consentEnds && ` · consent ${consentLapsed ? 'ended' : 'until'} ${consentEnds.toLocaleDateString()}`}
           </p>
         </div>
         <div className="ml-auto flex items-center gap-0.5">
@@ -219,6 +239,12 @@ function ConnectionRow({ c, onChanged }: { c: Connection; onChanged: () => void 
             onClick={() => setRenameOpen(true)}>
             <Pencil size={16} />
           </button>
+          {c.provider === 'enablebanking' && (
+            <button title="Renew bank access (approve again at the bank)" disabled={renewing}
+              className="rounded-full p-2.5 text-muted transition-colors hover:bg-hover hover:text-ink" onClick={renew}>
+              <KeyRound size={16} />
+            </button>
+          )}
           {c.provider === 'monobank' && (
             <button title="Instant sync (webhook)" className="rounded-full p-2.5 text-muted transition-colors hover:bg-hover hover:text-ink" onClick={() => setWebhookOpen(true)}>
               <Webhook size={16} />
@@ -248,7 +274,23 @@ function ConnectionRow({ c, onChanged }: { c: Connection; onChanged: () => void 
           </button>
         </div>
       </div>
-      {c.lastError && <p className="mt-3 rounded-row bg-danger/10 px-3.5 py-2.5 text-xs font-medium text-danger">{c.lastError}</p>}
+      {consentEnds && (consentLapsed || consentEndingSoon) && (
+        <div className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-row px-3.5 py-2.5 text-xs ${consentLapsed ? 'bg-danger/10 text-danger' : 'bg-surface text-muted'}`}>
+          <span className="font-medium">
+            {consentLapsed
+              ? `Bank access ended on ${consentEnds.toLocaleDateString()} — nothing new arrives until you renew it.`
+              : `Bank access ends on ${consentEnds.toLocaleDateString()}. Renew it to keep syncing.`}
+            {' '}Accounts and history stay as they are.
+          </span>
+          <button className="ml-auto font-semibold text-ink underline underline-offset-2 hover:text-accent disabled:opacity-60"
+            onClick={renew} disabled={renewing}>
+            {renewing ? 'Opening the bank…' : 'Renew access →'}
+          </button>
+        </div>
+      )}
+      {renewError && <p className="mt-3 rounded-row bg-danger/10 px-3.5 py-2.5 text-xs font-medium text-danger">{renewError}</p>}
+      {/* A lapsed consent explains its own CLOSED_SESSION error above; the raw text adds nothing. */}
+      {c.lastError && !consentLapsed && <p className="mt-3 rounded-row bg-danger/10 px-3.5 py-2.5 text-xs font-medium text-danger">{c.lastError}</p>}
       {c.ignoredAccountCount > 0 && (
         <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-row bg-surface px-3.5 py-2.5 text-xs text-muted">
           <span>

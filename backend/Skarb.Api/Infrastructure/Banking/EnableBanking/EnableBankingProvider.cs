@@ -30,7 +30,7 @@ public class EnableBankingProvider(
                 "Bank authorization has not been completed yet. Open Settings and finish linking the bank.");
 
         var accounts = await db.Accounts
-            .Where(a => a.ConnectionId == connection.Id && !a.IsArchived)
+            .Where(a => a.ConnectionId == connection.Id && !a.IsArchived && a.ExternalId != null)
             .ToListAsync(ct);
         var watermarks = await db.LastSyncedByAccountAsync(accounts.Select(a => a.Id).ToList(), ct);
 
@@ -58,16 +58,31 @@ public class EnableBankingProvider(
             DateTime.TryParse(vu.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var validUntil))
             settings.ValidUntil = DateTime.SpecifyKind(validUntil, DateTimeKind.Utc);
 
+        // Enable Banking account uids only live as long as the session that issued them, so the
+        // re-authorization PSD2 forces every ~90 days hands back new uids for the same accounts.
+        // Matching on uid alone turned each renewal into a second set of accounts with the last
+        // 90 days pulled onto them again; the IBAN is what survives a renewal.
+        var existing = await db.Accounts.Where(a => a.ConnectionId == connection.Id).ToListAsync(ct);
+        var claimed = new HashSet<Guid>();
+
         foreach (var acc in doc.RootElement.GetProperty("accounts").EnumerateArray())
         {
-            var uid = acc.GetProperty("uid").GetString()!;
-            // An account the owner deleted stays deleted, even across a re-authorization.
-            if (connection.IgnoredExternalIds.Contains(uid)) continue;
-            var account = await db.Accounts.FirstOrDefaultAsync(
-                a => a.ConnectionId == connection.Id && a.ExternalId == uid, ct);
+            if (!acc.TryGetProperty("uid", out var uidProp) || uidProp.ValueKind != JsonValueKind.String) continue;
+            var uid = uidProp.GetString()!;
             var currency = acc.TryGetProperty("currency", out var cur) ? cur.GetString() ?? "PLN" : "PLN";
             var iban = acc.TryGetProperty("account_id", out var accId) && accId.ValueKind == JsonValueKind.Object &&
                        accId.TryGetProperty("iban", out var i) ? i.GetString() : null;
+            // An account the owner deleted stays deleted, even across a re-authorization —
+            // which is why deleting one remembers its IBAN rather than its uid (see IgnoreKey).
+            if (connection.IgnoredExternalIds.Contains(uid) ||
+                (iban is not null && connection.IgnoredExternalIds.Contains(iban))) continue;
+
+            var account = MatchAccount(existing, claimed, uid, iban, currency);
+            if (account is not null)
+            {
+                claimed.Add(account.Id);
+                account.ExternalId = uid;
+            }
             var product = acc.TryGetProperty("product", out var p) ? p.GetString() : null;
             var name = acc.TryGetProperty("name", out var n) && !string.IsNullOrWhiteSpace(n.GetString())
                 ? n.GetString()! : product ?? $"{connection.DisplayName} ({currency})";
@@ -90,10 +105,37 @@ public class EnableBankingProvider(
             account.Iban = iban ?? account.Iban;
         }
 
+        // Whatever the new session did not hand back (left unticked on the bank's consent
+        // screen, or closed) still carries a uid from the dead session. One such call failing
+        // with CLOSED_SESSION fails the whole connection every round, so detach it: the
+        // account and its history stay, sync just stops asking the bank about it.
+        foreach (var stale in existing.Where(a => !claimed.Contains(a.Id) && a.ExternalId is not null))
+            stale.ExternalId = null;
+
         settings.SaveTo(connection);
         connection.Status = ConnectionStatuses.Linked;
+        connection.LastError = null;
         await db.SaveChangesAsync(ct);
     }
+
+    /// <summary>
+    /// The Skarb account a freshly authorized bank account belongs to: the same uid (same
+    /// session), else the same IBAN and currency (a renewed session). Each Skarb account is
+    /// handed out once, so two bank accounts can never collapse into one.
+    /// </summary>
+    internal static Account? MatchAccount(
+        IReadOnlyList<Account> existing, IReadOnlySet<Guid> claimed, string uid, string? iban, string currency) =>
+        existing.FirstOrDefault(a => !claimed.Contains(a.Id) && a.ExternalId == uid)
+        ?? (string.IsNullOrWhiteSpace(iban)
+            ? null
+            : existing.FirstOrDefault(a => !claimed.Contains(a.Id) && a.Iban == iban && a.Currency == currency));
+
+    /// <summary>
+    /// What a deleted account is remembered by, so the delete outlives a re-authorization: the
+    /// IBAN when the bank gave one, since the uid dies with the session.
+    /// </summary>
+    internal static string? IgnoreKey(Account account) =>
+        !string.IsNullOrWhiteSpace(account.Iban) ? account.Iban : account.ExternalId;
 
     private async Task RefreshBalanceAsync(EnableBankingSettings settings, Account account, CancellationToken ct)
     {

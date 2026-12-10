@@ -262,6 +262,8 @@ export const api = {
       `/api/connections/${id}/enablebanking/aspsps?country=${country}`),
   ebAuthorize: (id: string, body: { aspspName: string; aspspCountry: string; redirectUrl: string }) =>
     post<{ url: string }>(`/api/connections/${id}/enablebanking/authorize`, body),
+  ebReauthorize: (id: string, redirectUrl: string) =>
+    post<{ url: string }>(`/api/connections/${id}/enablebanking/reauthorize`, { redirectUrl }),
   ebComplete: (id: string, code: string) =>
     post<{ status: string }>(`/api/connections/${id}/enablebanking/complete`, { code }),
 

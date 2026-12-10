@@ -4,6 +4,7 @@ using Skarb.Api.Common.Contracts;
 using Skarb.Api.Common.Domain;
 using Skarb.Api.Common.Persistence;
 using Skarb.Api.Common.Services;
+using Skarb.Api.Infrastructure.Banking.EnableBanking;
 
 namespace Skarb.Api.Features.Accounts;
 
@@ -109,8 +110,11 @@ public class AccountEndpoints : IEndpointGroup
             // Sync rediscovers every account the bank reports, so deleting a synced one is not
             // enough on its own — the next round would create it again, transactions and all.
             // Remembering the provider-side id on the connection is what makes a delete stick.
-            if (account.ConnectionId is { } connectionId && account.ExternalId is { } externalId)
-                (await db.Connections.FindAsync(connectionId))?.Ignore(externalId);
+            var ignoreKey = account.Provider == ProviderNames.EnableBanking
+                ? EnableBankingProvider.IgnoreKey(account)
+                : account.ExternalId;
+            if (account.ConnectionId is { } connectionId && ignoreKey is not null)
+                (await db.Connections.FindAsync(connectionId))?.Ignore(ignoreKey);
             await ReleaseWithdrawalsIntoAsync(db, account.Id);
             db.Accounts.Remove(account);
             await db.SaveChangesAsync();

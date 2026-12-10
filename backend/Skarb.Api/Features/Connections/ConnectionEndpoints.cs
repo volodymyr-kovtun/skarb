@@ -18,6 +18,7 @@ public record MonobankWebhookRequest(string PublicBaseUrl);
 public record EnableBankingConnectRequest(string DisplayName, string ApplicationId, string PrivateKeyPem);
 public record EnableBankingAuthorizeRequest(string AspspName, string AspspCountry, string RedirectUrl);
 public record EnableBankingCompleteRequest(string Code);
+public record EnableBankingReauthorizeRequest(string RedirectUrl);
 
 public class ConnectionEndpoints : IEndpointGroup
 {
@@ -158,6 +159,24 @@ public class ConnectionEndpoints : IEndpointGroup
             await db.SaveChangesAsync();
 
             var url = await eb.StartAuthAsync(settings, req.AspspName, req.AspspCountry,
+                req.RedirectUrl, conn.Id.ToString(), CancellationToken.None);
+            return Results.Ok(new { url });
+        });
+
+        // PSD2 consent lapses (~90 days) and Enable Banking has no way to extend a session: the
+        // owner has to approve again at the bank. Doing that on the same connection, with the
+        // bank it was linked to, is what lets CompleteAuthAsync find the existing accounts —
+        // the only other route was a brand-new connection, i.e. every account twice.
+        group.MapPost("/{id:guid}/enablebanking/reauthorize",
+            async (Guid id, EnableBankingReauthorizeRequest req, SkarbDbContext db, EnableBankingApiClient eb) =>
+        {
+            var conn = await db.Connections.FirstOrDefaultAsync(c => c.Id == id && c.Provider == ProviderNames.EnableBanking);
+            if (conn is null) return Results.NotFound();
+            var settings = EnableBankingSettings.From(conn);
+            if (string.IsNullOrWhiteSpace(settings.AspspName) || string.IsNullOrWhiteSpace(settings.AspspCountry))
+                return Results.BadRequest(new { error = "This connection was never linked to a bank. Remove it and connect again." });
+
+            var url = await eb.StartAuthAsync(settings, settings.AspspName, settings.AspspCountry,
                 req.RedirectUrl, conn.Id.ToString(), CancellationToken.None);
             return Results.Ok(new { url });
         });

@@ -112,8 +112,12 @@ personal finance.
 
 ### What to expect
 
-- Consent is PSD2-standard: **~90 days**, then the bank asks you to re-authorize
-  (Skarb shows the expiry date on the connection card — just click the bank again when it lapses).
+- Consent is PSD2-standard: **~90 days**, then the bank asks you to re-authorize. The
+  connection card shows the end date, warns a week ahead, and has a **Renew access** action
+  (key icon): it sends you to the same bank to approve again (IKO), and the accounts, their
+  history and categories stay as they are — the renewed session is matched to them by IBAN,
+  and the first sync catches up on everything since access ended. Don't connect the bank a
+  second time instead: that creates every account again.
 - SCA happens in the IKO mobile app during authorization.
 - First sync pulls up to 90 days of history; PSD2 rate limits (typically 4 unattended
   calls/day per account) are far above Skarb's 30-minute cycle needs.

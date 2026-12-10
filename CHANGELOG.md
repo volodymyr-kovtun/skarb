@@ -6,6 +6,17 @@ All notable changes to Skarb are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- **Renewing PKO / Enable Banking access keeps your accounts instead of doubling them.**
+  PSD2 consent ends after ~90 days; past that every sync failed with `CLOSED_SESSION`, nothing
+  new arrived and balances froze — and the only way back was connecting the bank again, which
+  created every account a second time and pulled 90 days of history onto the copies (Enable
+  Banking issues new account ids with every session). Enable Banking connections now have a
+  **Renew access** action (key icon, and a callout once access has ended or is a week from
+  ending) that re-approves the same bank on the same connection. The renewed session finds
+  existing accounts by IBAN and currency, catches up from where the last sync stopped, and an
+  account left out of the new consent is kept with its history instead of failing every sync.
+  Deleting an Enable Banking account now remembers it by IBAN, so it stays deleted after a
+  renewal.
 - **ZEN statements import as ZEN wrote them, and money moving between your wallets stops
   counting as spending.** The *ZEN.com statement* preset pointed at columns the current export
   doesn't have (amount in column 1 is the transaction type) and choked on the block of account
